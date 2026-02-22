@@ -1,0 +1,170 @@
+#include <WiFi.h>
+#include <HTTPClient.h>
+
+const char* ssid = "Neha's iqoo neo9pro";
+const char* password = "ashishashu";
+const char* serverUrl = "http://10.161.154.215:5000/api/send_text";
+
+const int buttonPin1 = 26;  
+const int buttonPin2 = 27;  
+const int buttonPin3 = 33;  
+const int buttonPin4 = 14;  
+#define BUTTON_PIN_MAIN 32  
+#define BUZZER_PIN 25
+
+int lastButtonState[5];
+int stableButtonState[5];
+unsigned long lastDebounceTime[5];
+unsigned long pressStartTime[5];
+
+const unsigned long debounceDelay = 50;
+
+String patient_id = "bed102";
+
+bool emergencyActive = false;
+
+void setup() {
+  Serial.begin(115200);
+  delay(100);
+
+  pinMode(buttonPin1, INPUT_PULLUP);
+  pinMode(buttonPin2, INPUT_PULLUP);
+  pinMode(buttonPin3, INPUT_PULLUP);
+  pinMode(buttonPin4, INPUT_PULLUP);
+  pinMode(BUTTON_PIN_MAIN, INPUT_PULLUP);
+  pinMode(BUZZER_PIN, OUTPUT);
+  digitalWrite(BUZZER_PIN, LOW);
+
+  lastButtonState[0] = digitalRead(buttonPin1);
+  lastButtonState[1] = digitalRead(buttonPin2);
+  lastButtonState[2] = digitalRead(buttonPin3);
+  lastButtonState[3] = digitalRead(buttonPin4);
+  lastButtonState[4] = digitalRead(BUTTON_PIN_MAIN);
+  for (int i=0;i<5;i++) stableButtonState[i] = lastButtonState[i];
+
+
+  WiFi.begin(ssid, password);
+  Serial.print("Connecting to WiFi: ");
+  Serial.println(ssid);
+
+  int tries = 0;
+  while (WiFi.status() != WL_CONNECTED && tries < 60) {
+    delay(500);
+    Serial.print(".");
+    Serial.print(" WiFi status: ");
+    Serial.println(WiFi.status());   
+    tries++;
+  }
+
+  if (WiFi.status() == WL_CONNECTED) {
+    Serial.println("\n✅ WiFi connected!");
+    Serial.print("IP address: ");
+    Serial.println(WiFi.localIP());
+    toneBuzzer(100,2);
+  } else {
+    Serial.println("\n❌ WiFi failed to connect");
+    Serial.print("Final WiFi status: ");
+    Serial.println(WiFi.status());   
+  }
+}
+
+void loop() {
+  checkButton(buttonPin1,0,"Pain");
+  checkButton(buttonPin2,1,"Water");
+  checkButton(buttonPin3,2,"Breathing issue");
+  checkButton(buttonPin4,3,"Toilet");
+  checkButton(BUTTON_PIN_MAIN,4,"Emergency");
+
+  
+  if (emergencyActive) {
+    digitalWrite(BUZZER_PIN, HIGH);
+  } else {
+    digitalWrite(BUZZER_PIN, LOW);
+  }
+
+  if (WiFi.status() != WL_CONNECTED) {
+    WiFi.reconnect();
+  }
+  delay(10);
+}
+
+void checkButton(int pin, int idx, const char* message) {
+  int reading = digitalRead(pin);
+  if (reading != lastButtonState[idx]) {
+    lastDebounceTime[idx] = millis();
+  }
+  if ((millis() - lastDebounceTime[idx]) > debounceDelay) {
+    if (reading != stableButtonState[idx]) {
+      stableButtonState[idx] = reading;
+      if (stableButtonState[idx] == HIGH) {
+        unsigned long held = millis() - pressStartTime[idx];
+        if (idx == 4) {
+          
+          emergencyActive = !emergencyActive;
+          if (emergencyActive) {
+            Serial.println("🚨 Emergency ON - buzzer active");
+            sendPayload("Emergency");
+          } else {
+            Serial.println("🚨 Emergency OFF - buzzer stopped");
+            sendPayload("Emergency cleared");
+          }
+        } else {
+          Serial.printf("Button %d pressed (%lums). Sending: %s\n", idx, held, message);
+          sendPayload(String(message));
+          toneBuzzer(80,1);
+        }
+      } else {
+        pressStartTime[idx] = millis();
+      }
+    }
+  }
+  lastButtonState[idx] = reading;
+}
+
+void sendPayload(const String &message) {
+  if (WiFi.status() != WL_CONNECTED) {
+    Serial.println("No WiFi - cannot send");
+    toneBuzzer(100,2);
+    return;
+  }
+
+  HTTPClient http;
+  http.begin(serverUrl);
+  http.addHeader("Content-Type", "application/json");
+
+  String payload = "{\"text\":\"" + escapeJson(message) + "\",\"patient_id\":\"" + patient_id + "\"}";
+
+  Serial.println("Sending to: " + String(serverUrl));
+  Serial.println("Payload: " + payload);
+
+  int code = http.POST(payload);
+  if (code > 0) {
+    String resp = http.getString();
+    Serial.printf("POST ok code=%d resp=%s\n", code, resp.c_str());
+    toneBuzzer(60,1);
+  } else {
+    Serial.printf("POST failed: %d\n", code);
+    toneBuzzer(150,2);
+  }
+  http.end();
+}
+
+String escapeJson(const String &s) {
+  String o;
+  for (unsigned int i=0;i<s.length();i++){
+    char c = s[i];
+    if (c=='\\' || c=='"') { o += '\\'; o += c; }
+    else if (c=='\n') o += "\\n";
+    else o += c;
+  }
+  return o;
+}
+
+void toneBuzzer(int ms, int times) {
+  for (int i=0;i<times;i++){
+    digitalWrite(BUZZER_PIN, HIGH);
+    delay(ms);
+    digitalWrite(BUZZER_PIN, LOW);
+    delay(70);
+  }
+}
